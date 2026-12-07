@@ -691,6 +691,7 @@ public partial class MainWindow : MicaWindow
         if (!mediaManager.IsStarted || activeSession == null)
         {
             taskbarWindow?.UpdateUi("-", "-", null, GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed);
+            UpdateTaskbarPlaybackProgress();
             return;
         }
 
@@ -703,6 +704,36 @@ public partial class MainWindow : MicaWindow
         var mediaPlayerIcon = MediaPlayerData.GetAndCacheMediaPlayerData(activeSession.Id).Item2;
         BitmapHelper.GetDominantColors(1);
         taskbarWindow?.UpdateUi(songInfo.Title, songInfo.Artist, thumbnail, playbackInfo.PlaybackStatus, playbackInfo.Controls, mediaPlayerIcon);
+        UpdateTaskbarPlaybackProgress(activeSession);
+    }
+
+    private void UpdateTaskbarPlaybackProgress(MediaSession? mediaSession = null)
+    {
+        var session = mediaSession ?? GetActiveMediaSession();
+        if (session?.ControlSession == null)
+        {
+            taskbarWindow?.UpdatePlaybackProgress(TimeSpan.Zero, TimeSpan.Zero, DateTimeOffset.Now, false);
+            return;
+        }
+
+        var timeline = session.ControlSession.GetTimelineProperties();
+        if (timeline == null)
+        {
+            taskbarWindow?.UpdatePlaybackProgress(TimeSpan.Zero, TimeSpan.Zero, DateTimeOffset.Now, false);
+            return;
+        }
+
+        TimeSpan duration = timeline.MaxSeekTime > timeline.StartTime
+            ? timeline.MaxSeekTime - timeline.StartTime
+            : timeline.EndTime - timeline.StartTime;
+        TimeSpan position = timeline.Position - timeline.StartTime;
+        var playbackInfo = session.ControlSession.GetPlaybackInfo();
+
+        taskbarWindow?.UpdatePlaybackProgress(
+            position,
+            duration,
+            timeline.LastUpdatedTime,
+            playbackInfo.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing);
     }
 
     public void reportBug(object? sender, EventArgs e)
@@ -757,6 +788,7 @@ public partial class MainWindow : MicaWindow
         if (focusedSession == null)
         {
             taskbarWindow?.UpdateUi("-", "-", null, GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed);
+            UpdateTaskbarPlaybackProgress();
             return;
         }
 
@@ -770,6 +802,8 @@ public partial class MainWindow : MicaWindow
 
             taskbarWindow?.UpdateUi(tbSongInfo.Title, tbSongInfo.Artist, tbThumbnail, tbPlayback?.PlaybackStatus, tbPlayback?.Controls, mediaPlayerIcon);
         }
+
+        UpdateTaskbarPlaybackProgress(focusedSession);
 
         if (IsVisible)
         {
@@ -794,6 +828,7 @@ public partial class MainWindow : MicaWindow
         if (currentActiveSession == null)
         {
             taskbarWindow?.UpdateUi("-", "-", null, GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed);
+            UpdateTaskbarPlaybackProgress();
             return;
         }
 
@@ -821,6 +856,7 @@ public partial class MainWindow : MicaWindow
         BitmapHelper.GetDominantColors(1);
 
         taskbarWindow?.UpdateUi(songInfo.Title, songInfo.Artist, thumbnail, playbackInfo.PlaybackStatus, playbackInfo.Controls, mediaPlayerIcon);
+        UpdateTaskbarPlaybackProgress(currentActiveSession);
 
         pauseOtherMediaSessionsIfNeeded(mediaSession);
 
@@ -878,6 +914,8 @@ public partial class MainWindow : MicaWindow
     private void MediaManager_OnAnyTimelinePropertyChanged(MediaSession mediaSession, GlobalSystemMediaTransportControlsSessionTimelineProperties timelineProperties)
     {
         if (GetActiveMediaSession() is not { } session || session.Id != mediaSession.Id) return;
+
+        UpdateTaskbarPlaybackProgress(session);
 
         if (_seekBarEnabled)
         {
@@ -954,28 +992,34 @@ public partial class MainWindow : MicaWindow
             {
                 if (vkCode == 0x14 && SettingsManager.Current.LockKeysCapsEnabled) // Caps Lock
                 {
-                    lockWindow ??= new LockWindow();
-                    lockWindow.ShowLockFlyout(FindResource("LockWindow_CapsLock").ToString(), Keyboard.IsKeyToggled(Key.CapsLock));
+                    ShowLockFlyoutAfterHook(FindResource("LockWindow_CapsLock").ToString(), Keyboard.IsKeyToggled(Key.CapsLock));
                 }
                 else if (vkCode == 0x90 && SettingsManager.Current.LockKeysNumEnabled) // Num Lock
                 {
-                    lockWindow ??= new LockWindow();
-                    lockWindow.ShowLockFlyout(FindResource("LockWindow_NumLock").ToString(), Keyboard.IsKeyToggled(Key.NumLock));
+                    ShowLockFlyoutAfterHook(FindResource("LockWindow_NumLock").ToString(), Keyboard.IsKeyToggled(Key.NumLock));
                 }
                 else if (vkCode == 0x91 && SettingsManager.Current.LockKeysScrollEnabled) // Scroll Lock
                 {
-                    lockWindow ??= new LockWindow();
-                    lockWindow.ShowLockFlyout(FindResource("LockWindow_ScrollLock").ToString(), Keyboard.IsKeyToggled(Key.Scroll));
+                    ShowLockFlyoutAfterHook(FindResource("LockWindow_ScrollLock").ToString(), Keyboard.IsKeyToggled(Key.Scroll));
                 }
                 else if (vkCode == 0x2D && SettingsManager.Current.LockKeysInsertEnabled) // Insert
                 {
-                    lockWindow ??= new LockWindow();
-                    lockWindow.ShowLockFlyout("Insert", Keyboard.IsKeyToggled(Key.Insert));
+                    ShowLockFlyoutAfterHook("Insert", Keyboard.IsKeyToggled(Key.Insert));
                 }
             }
         }
         return CallNextHookEx(_hookId, nCode, wParam, lParam);
     }
+
+    // Windows holds the key until the hook returns, and it can call the hook while WPF waits inside
+    // its pen and touch code. Creating a window then makes that code throw, so the Lock Keys window
+    // is created and shown after the hook returns. See App.OnDispatcherUnhandledException.
+    private void ShowLockFlyoutAfterHook(string? key, bool isOn) =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            lockWindow ??= new LockWindow();
+            lockWindow.ShowLockFlyout(key, isOn);
+        });
 
     // show the media flyout with debounce
     private bool TryShowMediaFlyoutDebounced()
