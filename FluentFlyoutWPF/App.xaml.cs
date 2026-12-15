@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using FluentFlyout.Classes;
-using FluentFlyout.Classes;
 using FluentFlyout.Classes.Settings;
 using FluentFlyoutWPF.Classes.Services;
 using Microsoft.Toolkit.Uwp.Notifications;
@@ -16,8 +15,6 @@ namespace FluentFlyoutWPF;
 /// <summary>
 /// Interaction logic for App.xaml
 /// </summary>
-public partial class App : Application
-{
 public partial class App : Application
 {
     private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
@@ -49,8 +46,6 @@ public partial class App : Application
 
         // Register AUMID for toast notifications
         ToastNotificationManagerCompat.OnActivated += Notifications.HandleNotificationActivation;
-        // Register AUMID for toast notifications
-        ToastNotificationManagerCompat.OnActivated += Notifications.HandleNotificationActivation;
 
         // WPF-UI still updates the window backdrop after raising Changed.
         ApplicationThemeManager.Changed += (_, _) =>
@@ -59,8 +54,6 @@ public partial class App : Application
         // Note: the upstream A/B experiments fetch used to be awaited here, blocking startup on a
         // network round-trip (up to 2s) to the upstream server. This fork doesn't take part in those
         // experiments, so it is skipped; ExperimentsService then falls back to the default variants.
-
-        base.OnStartup(e);
 
         base.OnStartup(e);
     }
