@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using FluentFlyout.Classes;
-using FluentFlyout.Classes;
 using FluentFlyout.Classes.Settings;
 using FluentFlyoutWPF.Classes.Services;
 using Microsoft.Toolkit.Uwp.Notifications;
@@ -18,6 +17,8 @@ namespace FluentFlyoutWPF;
 /// </summary>
 public partial class App : Application
 {
+    private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
+
     protected override void OnStartup(StartupEventArgs e)
     {
         // log unhandled exceptions before crashing
@@ -29,10 +30,20 @@ public partial class App : Application
 
         DisableDebuggerLoggingWhenDetached();
 
+        // Register before asynchronous startup work so Restart Manager can restart the app after an update.
+        int restartRegistrationResult = NativeMethods.RegisterApplicationRestart(
+            null,
+            NativeMethods.RESTART_NO_CRASH | NativeMethods.RESTART_NO_HANG);
+        if (restartRegistrationResult == NativeMethods.S_OK)
+        {
+            Logger.Info("Registered for application restart after an update");
+        }
+        else
+        {
+            Logger.Warn($"Failed to register for application restart. HRESULT: 0x{restartRegistrationResult:X8}");
+        }
         DispatcherUnhandledException += OnDispatcherUnhandledException;
 
-        // Register AUMID for toast notifications
-        ToastNotificationManagerCompat.OnActivated += Notifications.HandleNotificationActivation;
         // Register AUMID for toast notifications
         ToastNotificationManagerCompat.OnActivated += Notifications.HandleNotificationActivation;
 
@@ -43,8 +54,6 @@ public partial class App : Application
         // Note: the upstream A/B experiments fetch used to be awaited here, blocking startup on a
         // network round-trip (up to 2s) to the upstream server. This fork doesn't take part in those
         // experiments, so it is skipped; ExperimentsService then falls back to the default variants.
-
-        base.OnStartup(e);
 
         base.OnStartup(e);
     }
