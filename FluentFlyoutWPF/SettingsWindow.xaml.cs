@@ -274,6 +274,17 @@ public partial class SettingsWindow : FluentWindow
             };
             changelogWindow.Show();
         }
+        else
+        {
+            try
+            {
+                await LicenseManager.Instance.ShowReviewPromptIfEligibleAsync(this);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "Error showing review prompt");
+            }
+        }
     }
 
 
