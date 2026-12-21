@@ -41,11 +41,13 @@ public partial class TaskbarWindow : Window
     private MainWindow? _mainWindow;
     private int _lastSelectedMonitor = -1;
     private IntPtr _lastTaskbarHandle;
+    private int _lastAutomationMonitor = -1;
     private bool _positionUpdateInProgress;
     private bool _isClosing;
     private static readonly TimeSpan NormalUpdateInterval = TimeSpan.FromMilliseconds(1500); // slow auto-update for display changes
     private static readonly TimeSpan RetryUpdateInterval = TimeSpan.FromMilliseconds(400);
-    private readonly Dictionary<string, Task> _pendingAutomationTasks = [];
+    private readonly Dictionary<string, Task<(AutomationElement? Element, Rect Bounds)>> _pendingAutomationTasks = [];
+    private readonly Dictionary<string, Rect> _automationBounds = [];
 
     private GlobalSystemMediaTransportControlsSessionPlaybackStatus? _lastPlaybackStatus;
     private DispatcherTimer? _autoHideTimer;
@@ -262,7 +264,7 @@ public partial class TaskbarWindow : Window
             //Background = _hitTestTransparent; // ensures that non-content areas also trigger MouseEnter event
 
             IntPtr taskbarHandle = GetSelectedTaskbarHandle(out bool isMainTaskbarSelected);
-            ResetTaskbarCachesIfHandleChanged(taskbarHandle);
+            ResetTaskbarCachesIfTaskbarChanged(taskbarHandle);
 
             // This prevents the window from trying to float above the taskbar as a separate entity
             int style = GetWindowLong(taskbarWindowHandle, GWL_STYLE);
@@ -400,7 +402,7 @@ on_error:
             if (taskbarHandle == IntPtr.Zero || !IsWindow(taskbarHandle))
                 return;
 
-            ResetTaskbarCachesIfHandleChanged(taskbarHandle);
+            ResetTaskbarCachesIfTaskbarChanged(taskbarHandle);
 
             if (interop.Handle == IntPtr.Zero)
             {
@@ -464,17 +466,20 @@ on_error:
         }
     }
 
-    private void ResetTaskbarCachesIfHandleChanged(IntPtr taskbarHandle)
+    private void ResetTaskbarCachesIfTaskbarChanged(IntPtr taskbarHandle)
     {
-        if (_lastTaskbarHandle == taskbarHandle)
+        int selectedMonitor = SettingsManager.Current.TaskbarWidgetSelectedMonitor;
+        if (_lastTaskbarHandle == taskbarHandle && _lastAutomationMonitor == selectedMonitor)
             return;
 
         _lastTaskbarHandle = taskbarHandle;
+        _lastAutomationMonitor = selectedMonitor;
         _trayHandle = IntPtr.Zero;
         _widgetElement = null;
         _trayElement = null;
         _taskbarFrameElement = null;
         _pendingAutomationTasks.Clear();
+        _automationBounds.Clear();
     }
 
     private void CalculateAndSetPosition(IntPtr taskbarHandle, IntPtr taskbarWindowHandle, bool isMainTaskbarSelected)
@@ -928,92 +933,73 @@ on_error:
 
         try
         {
-            // reset if monitor changed
-            if (_lastSelectedMonitor != SettingsManager.Current.TaskbarWidgetSelectedMonitor)
-                elementCache = null;
-
-            // find widget in XAML
-            if (elementCache == null)
+            // Keep the last bounds while a refresh runs to avoid alternating with fallback positions.
+            if (_pendingAutomationTasks.TryGetValue(elementName, out var pendingTask))
             {
-                if (_pendingAutomationTasks.TryGetValue(elementName, out var pendingTask) && !pendingTask.IsCompleted)
-                    return (false, Rect.Empty);
+                if (!pendingTask.IsCompleted)
+                    return _automationBounds.TryGetValue(elementName, out var bounds)
+                        ? (true, bounds)
+                        : (false, Rect.Empty);
 
-                AutomationElement? found = null;
-                var findTask = Task.Run(() =>
+                _pendingAutomationTasks.Remove(elementName);
+                var result = pendingTask.GetAwaiter().GetResult();
+                elementCache = result.Element;
+                if (elementCache == null || result.Bounds == Rect.Empty)
+                {
+                    elementCache = null;
+                    _automationBounds.Remove(elementName);
+                    return (false, Rect.Empty);
+                }
+
+                _automationBounds[elementName] = result.Bounds;
+            }
+
+            // find element and its bounds in XAML
+            var cachedElement = elementCache;
+            var queryTask = Task.Run(() =>
+            {
+                if (cachedElement == null)
                 {
                     var root = AutomationElement.FromHandle(taskbarHandle);
-                    found = root.FindFirst(TreeScope.Descendants,
+                    cachedElement = root.FindFirst(TreeScope.Descendants,
                         new PropertyCondition(AutomationElement.AutomationIdProperty, elementName));
-                });
-                _pendingAutomationTasks[elementName] = findTask;
 
-                if (!findTask.Wait(1000))
-                {
+                    if (cachedElement == null)
+                        return ((AutomationElement?)null, Rect.Empty);
+                }
+
+                return (cachedElement, cachedElement.Current.BoundingRectangle);
+            });
+            _pendingAutomationTasks[elementName] = queryTask;
+            _ = Task.Delay(5000).ContinueWith(_ =>
+            {
+                if (!queryTask.IsCompleted)
                     Logger.Warn("Timeout querying taskbar XAML element: " + elementName);
-                    return (false, Rect.Empty);
-                }
+            }, TaskScheduler.Default);
 
-                // Propagate any exception from the background thread
-                findTask.GetAwaiter().GetResult();
-                elementCache = found;
-            }
-
-            if (elementCache == null) // widget most likely disabled
-                return (false, Rect.Empty);
-
-            try
-            {
-                if (_pendingAutomationTasks.TryGetValue(elementName, out var pendingTask) && !pendingTask.IsCompleted)
-                {
-                    elementCache = null;
-                    return (false, Rect.Empty);
-                }
-
-                var cachedElement = elementCache;
-                var boundsTask = Task.Run(() => cachedElement.Current.BoundingRectangle);
-                _pendingAutomationTasks[elementName] = boundsTask;
-
-                if (!boundsTask.Wait(500))
-                {
-                    Logger.Warn("Timeout getting bounds for taskbar XAML element: " + elementName);
-                    elementCache = null;
-                    return (false, Rect.Empty);
-                }
-
-                Rect elementRect = boundsTask.GetAwaiter().GetResult();
-
-                if (elementRect == Rect.Empty) // widget shown before but most likely disabled now
-                {
-                    elementCache = null; // reset cache
-                    return (false, Rect.Empty);
-                }
-
-                return (true, elementRect);
-            }
-            catch (ElementNotAvailableException)
-            {
-                // element became stale, reset cache
-                Logger.Warn("Taskbar XAML element became stale, resetting cache: " + elementName);
-                elementCache = null;
-                return (false, Rect.Empty);
-            }
+            return _automationBounds.TryGetValue(elementName, out var cachedBounds)
+                ? (true, cachedBounds)
+                : (false, Rect.Empty);
         }
         catch (COMException ex)
         {
             Logger.Warn(ex, "COM error retrieving taskbar XAML element Rect: " + elementName);
             elementCache = null; // reset cache on error
+            _automationBounds.Remove(elementName);
             return (false, Rect.Empty);
         }
         catch (ElementNotAvailableException)
         {
             Logger.Warn("Taskbar XAML element not available, resetting cache: " + elementName);
-            elementCache = null;
+            elementCache = null; // element became stale, reset cache
+            _automationBounds.Remove(elementName);
             return (false, Rect.Empty);
         }
         catch (Exception ex)
         {
             Logger.Error(ex, "Error retrieving taskbar XAML element Rect: " + elementName);
             elementCache = null; // reset cache on error
+            _automationBounds.Remove(elementName);
             return (false, Rect.Empty);
         }
     }
@@ -1050,6 +1036,7 @@ on_error:
         _trayElement = null;
         _taskbarFrameElement = null;
         _pendingAutomationTasks.Clear();
+        _automationBounds.Clear();
         base.OnClosed(e);
     }
 }
