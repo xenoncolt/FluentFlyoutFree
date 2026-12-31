@@ -49,7 +49,11 @@ public partial class App : Application
 
         // WPF-UI still updates the window backdrop after raising Changed.
         ApplicationThemeManager.Changed += (_, _) =>
-            Dispatcher.InvokeAsync(RefreshAcrylic, DispatcherPriority.Background);
+            Dispatcher.InvokeAsync(() =>
+            {
+                RefreshAcrylic();
+                (MainWindow as MainWindow)?.RefreshBlurredBackground();
+            }, DispatcherPriority.Background);
 
         // Note: the upstream A/B experiments fetch used to be awaited here, blocking startup on a
         // network round-trip (up to 2s) to the upstream server. This fork doesn't take part in those
